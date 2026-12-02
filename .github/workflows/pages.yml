@@ -2,7 +2,7 @@ name: Deploy GitHub Pages
 
 on:
   workflow_dispatch:
-  
+
   push:
     branches:
       - main
@@ -15,6 +15,7 @@ on:
       - ".github/workflows/pages.yml"
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -24,11 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-
+  build:
     runs-on: ubuntu-24.04
 
     steps:
@@ -54,6 +51,55 @@ jobs:
         with:
           path: docs
           include-hidden-files: true
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Wait for Pages artifact visibility
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          delays=(1 2 4 8 16 32)
+
+          for attempt in 1 2 3 4 5 6 7; do
+            count="$(
+              gh api \
+                -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=github-pages&per_page=100" \
+                --jq '.total_count'
+            )"
+
+            if [ "$count" = "1" ]; then
+              echo "github-pages artifact is visible."
+              exit 0
+            fi
+
+            if [ "$count" -gt 1 ]; then
+              echo "::error::Found ${count} artifacts named github-pages in workflow run ${GITHUB_RUN_ID}."
+              exit 1
+            fi
+
+            if [ "$attempt" -eq 7 ]; then
+              break
+            fi
+
+            delay="${delays[$((attempt - 1))]}"
+            echo "github-pages artifact is not visible yet. Retrying in ${delay}s..."
+            sleep "$delay"
+          done
+
+          echo "::error::github-pages artifact did not become visible for workflow run ${GITHUB_RUN_ID}."
+          exit 1
 
       - name: Deploy GitHub Pages
         id: deployment
